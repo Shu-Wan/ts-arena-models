@@ -1,0 +1,61 @@
+name: docker-check
+
+on:
+  push:
+    branches: [docker-check]
+  workflow_dispatch:
+
+jobs:
+  simons:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        torch: [cu126, cpu]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image (CONTRIBUTING.md "Testing")
+        run: |
+          df -h /
+          docker build -t simons \
+            --build-arg TORCH_INDEX=https://download.pytorch.org/whl/${{ matrix.torch }} \
+            model-services/simons
+          docker images simons
+
+      - name: Image contents
+        run: |
+          docker run --rm simons python -c "import torch, simons; print(torch.__version__, torch.version.cuda, simons.__version__)"
+          docker run --rm simons pip check
+
+      - name: Start the container
+        run: |
+          docker run -d --name simons -p 8001:8000 \
+            -e MODEL_ID=abel-lab/Simons-297M \
+            -e MODEL_REVISION=0108e3079075f2f6beb8b30f94130fa495de37e4 \
+            simons
+          for i in $(seq 1 120); do
+            if curl -sf http://localhost:8001/health; then echo; exit 0; fi
+            sleep 5
+          done
+          docker logs simons
+          exit 1
+
+      - name: Offline contract tests
+        run: |
+          pip install pytest numpy
+          pytest model-services/tests/ -q
+
+      - name: Live harness against the container
+        run: |
+          H=model-services/tests/run_harness.py
+          U=http://localhost:8001/predict
+          python $H --url $U --mode batch --freq 15min --horizon 96
+          python $H --url $U --mode batch --freq h --horizon 72
+          python $H --url $U --mode batch --freq h --horizon 24
+          python $H --url $U --mode single --freq h --horizon 24
+          python $H --url $U --mode batch --freq h --horizon 24 --plausibility
+
+      - name: Container log
+        if: always()
+        run: docker logs simons 2>&1 | tail -40
